@@ -1,0 +1,8 @@
+{
+  "name": "CiteLoop",
+  "description": "Research agent web application powered by a custom ReAct loop with native function calling, live SSE step streaming, safeguards, and strict fetched-URL citation enforcement.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

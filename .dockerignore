@@ -1,0 +1,15 @@
+node_modules
+dist
+server.mjs
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+coverage
+*.log
+.DS_Store
+tests
+scripts
+GSD.md
+.aistudio
