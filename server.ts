@@ -7,10 +7,13 @@ import { fileURLToPath } from 'node:url';
 import type {
   AgentEngine,
   FinalAnswerPayload,
+  PostCitationReportRequest,
   ResearchRequestPayload,
   ResearchSSEEvent,
 } from './src/shared/types.ts';
 import {
+  formatGeminiUserError,
+  getActiveGeminiKeySource,
   getDefaultGeminiModel,
   isGeminiConfigured,
 } from './src/server/agent/geminiClient.ts';
@@ -20,13 +23,16 @@ import {
   runCustomReActLoop,
 } from './src/server/agent/reactLoop.ts';
 import { runStateGraphAgent } from './src/server/agent/stateGraph.ts';
+import { generatePostCitationReport } from './src/server/citationReport.ts';
 import { sanitizeEnvValue } from './src/server/env.ts';
 import { semanticAnswerCache } from './src/server/semanticCache.ts';
+import { detectPublicationFromPrompt } from './src/server/tools/academicPapers.ts';
 import {
   clearAllCaches,
   dispatchToolCall,
   getCacheStats,
 } from './src/server/tools/index.ts';
+import { assertPublicUrl } from './src/server/tools/ssrf.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -50,6 +56,7 @@ export function createApp() {
       status: 'ok',
       model: getDefaultGeminiModel(),
       geminiConfigured: isGeminiConfigured(),
+      apiKeySource: getActiveGeminiKeySource(),
       searchProvider: sanitizeEnvValue(process.env.TAVILY_API_KEY)
         ? 'tavily'
         : 'duckduckgo',
@@ -106,6 +113,120 @@ export function createApp() {
     res.json(result);
   });
 
+  // Safe server-side PDF download proxy (SSRF-protected) so papers save directly to the user's system
+  app.get('/api/papers/download', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const rawName =
+      typeof req.query.filename === 'string' ? req.query.filename.trim() : 'research-paper.pdf';
+
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Missing required "url" query parameter.' });
+      return;
+    }
+
+    const safeFilename =
+      rawName
+        .replace(/[^a-zA-Z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 96) || 'research-paper.pdf';
+    const finalName = safeFilename.toLowerCase().endsWith('.pdf')
+      ? safeFilename
+      : `${safeFilename}.pdf`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+
+    try {
+      const safeUrl = await assertPublicUrl(rawUrl);
+      const upstream = await fetch(safeUrl.toString(), {
+        headers: {
+          'User-Agent': 'CiteLoopResearchAgent/1.0 (Academic PDF Downloader)',
+          Accept: 'application/pdf,application/octet-stream;q=0.9,*/*;q=0.5',
+        },
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+
+      if (!upstream.ok) {
+        res.status(422).json({
+          available: false,
+          reason: 'publisher_login_required',
+          status: upstream.status,
+          message: `Publisher returned HTTP ${upstream.status}. Open the official IEEE/publisher page to download with institutional access, or save the local Paper Dossier document instead.`,
+        });
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      const buffer = Buffer.from(await upstream.arrayBuffer());
+      const MAX_BYTES = 25 * 1024 * 1024;
+      if (buffer.byteLength === 0 || buffer.byteLength > MAX_BYTES) {
+        res.status(422).json({
+          available: false,
+          reason: 'invalid_size',
+          message: 'Upstream PDF could not be retrieved directly.',
+        });
+        return;
+      }
+
+      const isPdfMagic = buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+      if (!isPdfMagic && !contentType.includes('application/pdf')) {
+        res.status(422).json({
+          available: false,
+          reason: 'publisher_login_required',
+          message:
+            'Publisher returned an HTML access/login page instead of an open-access PDF. Saving local Paper Dossier document and providing direct publisher PDF link.',
+        });
+        return;
+      }
+
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${finalName}"`);
+      res.setHeader('Content-Length', String(buffer.byteLength));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(buffer);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to fetch PDF.';
+      const statusCode = msg.toLowerCase().includes('blocked') || msg.toLowerCase().includes('private') ? 400 : 422;
+      res.status(statusCode).json({
+        available: false,
+        reason: statusCode === 400 ? 'blocked_url' : 'fetch_failed',
+        message: msg,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // Post-citation report generator (runs strictly AFTER manual citation completion & acknowledgment)
+  app.post('/api/citations/report', async (req: Request, res: Response) => {
+    try {
+      const payload = (req.body ?? {}) as PostCitationReportRequest;
+      const report = await generatePostCitationReport(payload);
+      res.json(report);
+    } catch (err) {
+      const customStatus = (err as Error & { statusCode?: number }).statusCode;
+      if (customStatus === 400) {
+        res.status(400).json({ error: (err as Error).message, code: 'INCOMPLETE_CITATIONS' });
+        return;
+      }
+      const formatted = formatGeminiUserError(err);
+      const httpStatus =
+        formatted.code === 'MODEL_UNAVAILABLE'
+          ? 503
+          : formatted.code === 'RESOURCE_EXHAUSTED'
+            ? 429
+            : formatted.code === 'PERMISSION_DENIED'
+              ? 403
+              : 500;
+      res.status(httpStatus).json({
+        error: formatted.message,
+        code: formatted.code,
+        retryable: formatted.retryable,
+      });
+    }
+  });
+
   // Main Server-Sent Events (SSE) endpoint for the ReAct / State-Graph research agent
   app.post('/api/research/stream', async (req: Request, res: Response) => {
     const body = (req.body ?? {}) as ResearchRequestPayload;
@@ -128,7 +249,7 @@ export function createApp() {
     const publication =
       typeof body.publication === 'string' && body.publication.trim()
         ? body.publication.trim().slice(0, 64)
-        : undefined;
+        : detectPublicationFromPrompt(question);
     const cacheScope = demoMode ? 'demo' : 'live';
     const semanticLookupKey = publication
       ? `[Publication: ${publication}] ${question}`
@@ -269,28 +390,11 @@ export function createApp() {
         );
       }
     } catch (err) {
-      const rawMessage =
-        err instanceof Error
-          ? err.message
-          : 'An unexpected error occurred during research.';
-      let message = rawMessage;
-      let code: string | undefined;
-      if (rawMessage.includes('403') || rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('API_KEY_INVALID')) {
-        code = 'PERMISSION_DENIED';
-        message =
-          'Gemini API key was rejected (403 / invalid key). Please verify GEMINI_API_KEY in Settings > Secrets.';
-      } else if (rawMessage.includes('429') || rawMessage.includes('RESOURCE_EXHAUSTED')) {
-        code = 'RESOURCE_EXHAUSTED';
-        message =
-          'Gemini API quota limit reached (429 RESOURCE_EXHAUSTED). Upgrade to a billing-enabled key in Settings > Secrets for higher quota, wait for quota reset, or use Offline demo replay.';
-      } else if (rawMessage.includes('cancelled')) {
-        code = 'CANCELLED';
-      }
-
+      const formatted = formatGeminiUserError(err);
       writeSSE(res, {
         type: 'error',
-        message,
-        code,
+        message: formatted.message,
+        code: formatted.code,
       });
     } finally {
       clearInterval(heartbeat);

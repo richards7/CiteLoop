@@ -18,6 +18,7 @@ interface AnswerPanelProps {
   currentStepCount: number;
   result: FinalAnswerPayload | null;
   error: string | null;
+  onRetry: () => void;
   onUseDemoMode: () => void;
   onUpdatePapers: (papers: AcademicPaperRecord[]) => void;
 }
@@ -37,6 +38,7 @@ export function AnswerPanel({
   currentStepCount,
   result,
   error,
+  onRetry,
   onUseDemoMode,
   onUpdatePapers,
 }: AnswerPanelProps) {
@@ -166,15 +168,27 @@ export function AnswerPanel({
               <div className="flex-1">
                 <p className="font-semibold">Research Run Failed</p>
                 <p className="mt-1 text-xs leading-relaxed text-red-800">{error}</p>
-                {error.toLowerCase().includes('gemini_api_key') && (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={onUseDemoMode}
-                    className="mt-3 rounded-lg bg-red-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-red-800 cursor-pointer"
+                    onClick={onRetry}
+                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 cursor-pointer"
                   >
-                    Run Offline Demo Replay Instead
+                    Retry Research Run
                   </button>
-                )}
+                  {(error.toLowerCase().includes('gemini_api_key') ||
+                    error.toLowerCase().includes('503') ||
+                    error.toLowerCase().includes('429') ||
+                    error.toLowerCase().includes('high demand')) && (
+                    <button
+                      type="button"
+                      onClick={onUseDemoMode}
+                      className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-900 transition-colors hover:bg-red-100/60 cursor-pointer"
+                    >
+                      Run Offline Demo Replay Instead
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -260,6 +274,9 @@ export function AnswerPanel({
 
             {result.papers && result.papers.length > 0 && (
               <PaperCitationPanel
+                question={question}
+                researchSummary={result.answer}
+                demoMode={result.demoMode}
                 papers={result.papers}
                 publicationFilter={result.publicationFilter}
                 onUpdatePapers={onUpdatePapers}

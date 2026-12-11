@@ -86,6 +86,30 @@ export function resolvePublisherSpec(publication?: string): PublisherSpec | null
   return { canonicalName: publication!.trim() };
 }
 
+/**
+ * Automatically detects an explicit academic publisher mentioned in a prompt
+ * (e.g. "research on keyword 'LLM' in ieee research papers") when the user
+ * leaves the Publication dropdown on "Any publication".
+ */
+export function detectPublicationFromPrompt(prompt: string): string | undefined {
+  const text = (prompt ?? '').trim();
+  if (!text) return undefined;
+  const patterns: Array<{ regex: RegExp; canonical: string }> = [
+    { regex: /\bieee(?:\s+xplore)?\b/i, canonical: 'IEEE' },
+    { regex: /\bacm(?:\s+digital\s+library)?\b/i, canonical: 'ACM' },
+    { regex: /\bspringer(?:\s+link|\s+nature)?\b/i, canonical: 'Springer' },
+    { regex: /\b(?:elsevier|sciencedirect)\b/i, canonical: 'Elsevier' },
+    { regex: /\barxiv\b/i, canonical: 'arXiv' },
+    { regex: /\bmdpi\b/i, canonical: 'MDPI' },
+  ];
+  for (const item of patterns) {
+    if (item.regex.test(text)) {
+      return item.canonical;
+    }
+  }
+  return undefined;
+}
+
 function reconstructOpenAlexAbstract(
   invertedIndex: Record<string, number[]> | null | undefined
 ): string {
@@ -174,6 +198,7 @@ async function searchOpenAlex(
           source?: { display_name?: string; host_organization_name?: string };
         };
         best_oa_location?: { pdf_url?: string; landing_page_url?: string };
+        locations?: Array<{ pdf_url?: string; landing_page_url?: string; is_oa?: boolean }>;
         open_access?: { oa_url?: string };
         biblio?: { volume?: string; issue?: string; first_page?: string; last_page?: string };
         abstract_inverted_index?: Record<string, number[]>;
@@ -196,10 +221,16 @@ async function searchOpenAlex(
             : '';
       if (!officialUrl) continue;
 
+      const locationOaPdf =
+        (work.locations ?? []).find(
+          (loc) => loc.pdf_url && /^https?:\/\//i.test(loc.pdf_url)
+        )?.pdf_url || '';
+
       const oaPdf =
         work.best_oa_location?.pdf_url ||
         work.primary_location?.pdf_url ||
-        (work.open_access?.oa_url?.endsWith('.pdf') ? work.open_access.oa_url : '') ||
+        locationOaPdf ||
+        (work.open_access?.oa_url?.toLowerCase().endsWith('.pdf') ? work.open_access.oa_url : '') ||
         '';
 
       const pdfMeta = deriveIEEEPdfUrl(officialUrl, oaPdf);

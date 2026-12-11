@@ -39,6 +39,45 @@ export interface AcademicPaperRecord {
     bibtex: string;
   };
   acknowledged?: boolean;
+  manuallyCompletedFields?: CitationFieldName[];
+}
+
+export type CitationStyle = 'ieee' | 'apa' | 'bibtex';
+
+export interface PostCitationReportRequest {
+  question: string;
+  publication?: string;
+  citationStyle: CitationStyle;
+  filedBy: string;
+  sectionContext?: string;
+  researchSummary?: string;
+  papers: AcademicPaperRecord[];
+  demoMode?: boolean;
+}
+
+export interface PlagiarismCertificate {
+  certificateId: string;
+  verifiedAt: string;
+  filedBy: string;
+  citationStyle: CitationStyle;
+  totalCitedPapers: number;
+  manuallyCompletedCount: number;
+  allSourcesVerified: boolean;
+  complianceNote: string;
+}
+
+export interface PostCitationReportResponse {
+  reportId: string;
+  generatedAt: string;
+  model: string;
+  question: string;
+  publication?: string;
+  citationStyle: CitationStyle;
+  filedBy: string;
+  sectionContext: string;
+  reportMarkdown: string;
+  papers: AcademicPaperRecord[];
+  plagiarismCertificate: PlagiarismCertificate;
 }
 
 export interface ResearchRequestPayload {

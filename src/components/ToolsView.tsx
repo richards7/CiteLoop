@@ -368,6 +368,9 @@ export function ToolsView({
               </pre>
               {testedPapers.length > 0 && (
                 <PaperCitationPanel
+                  question={`Research papers on "${paperKeywords.trim() || 'selected topic'}"`}
+                  researchSummary=""
+                  demoMode={false}
                   papers={testedPapers}
                   publicationFilter={paperPublication.trim() || undefined}
                   onUpdatePapers={setTestedPapers}

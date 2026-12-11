@@ -27,9 +27,9 @@ const STORAGE_KEY = 'citeloop_research_sessions_v1';
 
 const STARTER_QUESTIONS = [
   {
-    title: 'IEEE Research Papers & Citations',
+    title: 'IEEE LLM Papers & Citation Report',
     prompt:
-      'Find IEEE research papers on federated learning privacy for edge devices, provide official IEEE Xplore links with download options, and verify all Ref [n] citations.',
+      "Research on keyword 'LLM' in IEEE research papers, provide downloadable paper documents for my system, ask me to manually fill missing citation details to proceed, and generate the verified post-citation report.",
     publication: 'IEEE',
   },
   {
@@ -718,6 +718,9 @@ export default function App() {
                   currentStepCount={steps.length}
                   result={result}
                   error={error}
+                  onRetry={() => {
+                    runResearch(activeQuestion || questionInput, engine, demoMode);
+                  }}
                   onUseDemoMode={() => {
                     setDemoMode(true);
                     runResearch(activeQuestion || questionInput, engine, true);
